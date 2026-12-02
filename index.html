@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MediRemind — Smart Medication Reminder</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- ── CRITICAL: inline auth check — runs before first paint ──────
+       Sets .authenticated on <html> instantly if session exists.
+       Prevents login-page flash on reload. Also applies dark theme.
+  ──────────────────────────────────────────────────────────────── -->
+  <script>
+    (function () {
+      try {
+        // Auth check — use currentUser (new multi-user key)
+        var u = localStorage.getItem('mediremind_currentUser');
+        if (u && JSON.parse(u)) document.documentElement.classList.add('authenticated');
+        // Theme check
+        if (localStorage.getItem('mediremind_theme') === 'dark') document.documentElement.classList.add('dark-pre');
+        // Easy Mode check
+        if (localStorage.getItem('mediremind_easy_mode') === 'true') document.documentElement.classList.add('easy-mode');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800;900&family=Nunito+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+
+  <!-- ── Accessibility: Skip to main content ───────────────────────── -->
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       GLOBAL OVERLAY ALERT — shown when a dose is due
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="reminder-overlay" class="reminder-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="reminder-title">
+    <div class="reminder-card">
+      <div class="reminder-icon" aria-hidden="true">💊</div>
+      <h2 class="reminder-title" id="reminder-title">Time to take your medicine!</h2>
+      <div id="reminder-med-name" class="reminder-med"></div>
+      <div id="reminder-instructions" class="reminder-instr"></div>
+      <!-- Ring countdown shown when repeating -->
+      <div id="reminder-ring-wrap" class="reminder-ring-wrap hidden">
+        <div class="reminder-ring-bar"><div class="reminder-ring-fill" id="reminder-ring-fill"></div></div>
+        <p id="reminder-ring-count" class="reminder-ring-text"></p>
+      </div>
+      <div class="reminder-actions">
+        <button id="btn-mark-taken" class="btn btn-success btn-xl" onclick="markDoseTaken()">
+          <span class="btn-icon">✅</span> Mark as Taken
+        </button>
+        <button class="btn btn-outline btn-snooze" onclick="snoozeReminder()">⏰ Snooze 10 min</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       TOAST NOTIFICATION — with progress bar + icon
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <span id="toast-icon" class="toast-icon"></span>
+    <span id="toast-text" class="toast-text"></span>
+    <div class="toast-progress" id="toast-progress"></div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       CONFIRM DIALOG
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="confirm-overlay" class="confirm-overlay hidden" role="alertdialog" aria-modal="true">
+    <div class="confirm-card">
+      <div class="confirm-icon" aria-hidden="true">⚠️</div>
+      <h3 id="confirm-message">Are you sure?</h3>
+      <p id="confirm-sub" class="confirm-sub"></p>
+      <div class="confirm-actions">
+        <button id="confirm-yes" class="btn btn-danger">Yes, Delete</button>
+        <button class="btn btn-outline" onclick="closeConfirm()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       UNDO BAR — appears after delete for 5 seconds
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="undo-bar" class="undo-bar hidden" role="status">
+    <span id="undo-msg">Item deleted</span>
+    <button class="btn btn-ghost btn-sm" onclick="undoLastDelete()">↩ Undo</button>
+    <div class="undo-progress" id="undo-progress"></div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       PAGE: LOGIN
+  ════════════════════════════════════════════════════════════════ -->
+  <!-- ═══════════════════════════════════════════════════════════════
+       PAGE: AUTH  (Login + Register — tabbed)
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="page-login" class="page active" role="main">
+    <div class="login-container">
+
+      <!-- Brand -->
+      <div class="login-brand">
+        <div class="brand-icon" aria-hidden="true">💊</div>
+        <h1 class="brand-name">MediRemind</h1>
+        <p class="brand-tagline">Your health, remembered.</p>
+      </div>
+
+      <!-- Tab switcher -->
+      <div class="auth-tabs" role="tablist" aria-label="Sign in or Register">
+        <button class="auth-tab active" id="tab-login"
+          role="tab" aria-selected="true" aria-controls="panel-login"
+          onclick="switchAuthTab('login')">Sign In</button>
+        <button class="auth-tab" id="tab-register"
+          role="tab" aria-selected="false" aria-controls="panel-register"
+          onclick="switchAuthTab('register')">Register</button>
+      </div>
+
+      <!-- ── LOGIN PANEL ──────────────────────────────────────── -->
+      <div class="login-card auth-panel active" id="panel-login"
+           role="tabpanel" aria-labelledby="tab-login">
+        <h2 class="login-heading">Welcome Back</h2>
+
+        <div class="form-group">
+          <label class="form-label" for="login-name">Username</label>
+          <input class="form-input" type="text" id="login-name"
+            placeholder="Your username"
+            autocomplete="username"
+            aria-required="true"
+            aria-describedby="login-name-err"
+            oninput="clearFieldError('login-name-err')"
+          />
+          <span class="field-error" id="login-name-err" role="alert"></span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="login-password">Password</label>
+          <div class="password-wrap">
+            <input class="form-input" type="password" id="login-password"
+              placeholder="Your password"
+              autocomplete="current-password"
+              aria-required="true"
+              aria-describedby="login-pass-err"
+              oninput="clearFieldError('login-pass-err')"
+            />
+            <button class="pw-toggle" type="button"
+              onclick="togglePwVisibility('login-password', this)"
+              aria-label="Show/hide password" title="Show password">👁</button>
+          </div>
+          <span class="field-error" id="login-pass-err" role="alert"></span>
+        </div>
+
+        <!-- Quick demo shortcuts -->
+        <div class="demo-accounts">
+          <p class="demo-label">Quick Demo:</p>
+          <button class="btn btn-ghost btn-sm" onclick="fillDemo('patient')">👴 Patient</button>
+          <button class="btn btn-ghost btn-sm" onclick="fillDemo('caregiver')">👨‍⚕️ Caregiver</button>
+        </div>
+
+        <button class="btn btn-primary btn-xl btn-full" id="login-btn" onclick="doLogin()">
+          Sign In →
+        </button>
+
+        <p class="login-note">🔒 Data stays on your device. No account? <button class="link-btn" onclick="switchAuthTab('register')">Register here</button></p>
+      </div>
+
+      <!-- ── REGISTER PANEL ────────────────────────────────────── -->
+      <div class="login-card auth-panel" id="panel-register"
+           role="tabpanel" aria-labelledby="tab-register" hidden>
+        <h2 class="login-heading">Create Account</h2>
+
+        <div class="form-group">
+          <label class="form-label required" for="reg-name">Username</label>
+          <input class="form-input" type="text" id="reg-name"
+            placeholder="Choose a unique username"
+            autocomplete="username"
+            aria-required="true"
+            aria-describedby="reg-name-err"
+            oninput="clearFieldError('reg-name-err')"
+          />
+          <span class="field-error" id="reg-name-err" role="alert"></span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label required" for="reg-password">Password</label>
+          <div class="password-wrap">
+            <input class="form-input" type="password" id="reg-password"
+              placeholder="Choose a password (min 4 chars)"
+              autocomplete="new-password"
+              aria-required="true"
+              aria-describedby="reg-pass-err"
+              oninput="clearFieldError('reg-pass-err')"
+            />
+            <button class="pw-toggle" type="button"
+              onclick="togglePwVisibility('reg-password', this)"
+              aria-label="Show/hide password" title="Show password">👁</button>
+          </div>
+          <span class="field-error" id="reg-pass-err" role="alert"></span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label required">I am a...</label>
+          <div class="role-selector" role="group" aria-label="Select your role">
+            <button class="role-btn active" id="reg-role-patient" onclick="selectRegRole('patient')"
+              aria-pressed="true" aria-label="Patient role">
+              <span class="role-icon" aria-hidden="true">🧓</span>
+              <span class="role-label">Patient</span>
+            </button>
+            <button class="role-btn" id="reg-role-caregiver" onclick="selectRegRole('caregiver')"
+              aria-pressed="false" aria-label="Caregiver role">
+              <span class="role-icon" aria-hidden="true">👨‍⚕️</span>
+              <span class="role-label">Caregiver</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Caregiver: pick patient to link to (shown only when caregiver selected) -->
+        <div class="form-group hidden" id="reg-patient-group">
+          <label class="form-label required" for="reg-linked-patient">Link to Patient</label>
+          <select class="form-input" id="reg-linked-patient"
+            aria-required="true" aria-describedby="reg-patient-err">
+            <option value="">— Select a patient —</option>
+          </select>
+          <span class="field-error" id="reg-patient-err" role="alert"></span>
+          <span class="field-hint" id="reg-no-patients-hint" style="display:none">
+            ⚠ No patients registered yet. Ask the patient to register first.
+          </span>
+        </div>
+
+        <button class="btn btn-primary btn-xl btn-full" id="register-btn" onclick="doRegister()">
+          Create Account →
+        </button>
+
+        <p class="login-note">Already have an account? <button class="link-btn" onclick="switchAuthTab('login')">Sign in</button></p>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       MAIN LAYOUT WRAPPER
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="app-layout" class="app-layout hidden">
+
+    <!-- ── Sidebar ──────────────────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation" onkeydown="sidebarKeyNav(event)">
+      <div class="sidebar-brand">
+        <span class="sidebar-brand-icon" aria-hidden="true">💊</span>
+        <span class="sidebar-brand-name">MediRemind</span>
+      </div>
+
+      <div class="sidebar-user" id="sidebar-user">
+        <div class="user-avatar" id="sidebar-avatar" aria-hidden="true">M</div>
+        <div class="user-info">
+          <div class="user-name" id="sidebar-name">Margaret</div>
+          <div class="user-role" id="sidebar-role">Patient</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="App sections">
+        <a class="nav-link active" data-page="dashboard" onclick="navigate('dashboard')"
+           role="button" aria-label="Dashboard" tabindex="0">
+          <span class="nav-icon" aria-hidden="true">🏠</span>
+          <span class="nav-text">Dashboard</span>
+        </a>
+        <a class="nav-link" data-page="medications" onclick="navigate('medications')"
+           role="button" aria-label="Medications" tabindex="0">
+          <span class="nav-icon" aria-hidden="true">💊</span>
+          <span class="nav-text">Medications</span>
+          <!-- Badge: shows missed dose count -->
+          <span class="nav-badge hidden" id="nav-badge-missed" aria-label="missed doses"></span>
+        </a>
+        <a class="nav-link" data-page="add-medication" onclick="navigate('add-medication')"
+           role="button" aria-label="Add new medication" tabindex="0">
+          <span class="nav-icon" aria-hidden="true">➕</span>
+          <span class="nav-text">Add Medication</span>
+        </a>
+        <a class="nav-link" data-page="health-log" onclick="navigate('health-log')"
+           role="button" aria-label="Health Log" tabindex="0">
+          <span class="nav-icon" aria-hidden="true">📊</span>
+          <span class="nav-text">Health Log</span>
+        </a>
+        <a class="nav-link" data-page="caregiver" onclick="navigate('caregiver')"
+           role="button" aria-label="Caregiver View" tabindex="0">
+          <span class="nav-icon" aria-hidden="true">👨‍👩‍👧</span>
+          <span class="nav-text">Caregiver View</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer" id="sidebar-footer">
+        <div class="sound-toggle-row">
+          <span class="sound-toggle-label">
+            <span id="sound-icon">🔔</span>
+            <span id="sound-label">Sound Alerts</span>
+          </span>
+          <button class="theme-toggle" id="sound-toggle-btn" onclick="toggleSound()"
+            aria-label="Toggle sound alerts" title="Toggle sound feedback">
+            <span class="toggle-thumb" id="sound-thumb"></span>
+          </button>
+        </div>
+        <div class="shortcut-hint" aria-label="Keyboard shortcuts">
+          <div class="shortcut-section-label">⌨️ Keyboard Shortcuts</div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill alt-pill">Alt+1</span>
+            <span class="shortcut-dest">Dashboard</span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill alt-pill">Alt+2</span>
+            <span class="shortcut-dest">Medications</span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill alt-pill">Alt+3</span>
+            <span class="shortcut-dest">Add Medication</span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill alt-pill">Alt+4</span>
+            <span class="shortcut-dest">Health Log</span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill alt-pill">Alt+5</span>
+            <span class="shortcut-dest">Caregiver View</span>
+          </div>
+          <div class="shortcut-row">
+            <span class="shortcut-pill">Ctrl+S</span>
+            <span class="shortcut-dest">Save Form</span>
+          </div>
+        </div>
+        <!-- ── Easy Mode Toggle ─────────────────────────────────── -->
+        <div class="easy-mode-row" id="easy-mode-row">
+          <span class="easy-mode-label">
+            <span id="easy-mode-icon">🔤</span>
+            <span id="easy-mode-text">Easy Mode</span>
+          </span>
+          <button
+            class="theme-toggle"
+            id="easy-mode-btn"
+            onclick="toggleEasyMode()"
+            aria-label="Toggle easy mode for larger text and simpler layout"
+            title="Easy Mode — larger text, more spacing, simpler layout"
+          >
+            <span class="toggle-thumb" id="easy-mode-thumb"></span>
+          </button>
+        </div>
+        <div class="dark-mode-row">
+          <span class="dark-mode-label">
+            <span id="theme-icon">🌙</span>
+            <span id="theme-label">Dark Mode</span>
+          </span>
+          <button class="theme-toggle" id="theme-toggle-btn" onclick="toggleDarkMode()"
+            aria-label="Toggle dark mode" title="Switch between light and dark mode">
+            <span class="toggle-thumb" id="toggle-thumb"></span>
+          </button>
+        </div>
+        <button class="btn btn-ghost btn-sm btn-full" onclick="doLogout()" data-tooltip="Sign out and clear session">🚪 Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- ── Mobile Top Bar ──────────────────────────────────────── -->
+    <div class="mobile-topbar" role="banner">
+      <button class="mobile-menu-btn" onclick="toggleSidebar()" aria-label="Open navigation menu" data-tooltip="Open menu">☰</button>
+      <span class="mobile-title" aria-hidden="true">💊 MediRemind</span>
+      <button class="mobile-theme-btn" id="mobile-theme-btn" onclick="toggleDarkMode()"
+        aria-label="Toggle dark mode">🌙</button>
+      <div class="mobile-user-avatar" id="mobile-avatar" aria-hidden="true">M</div>
+    </div>
+
+    <!-- ── Main Content ────────────────────────────────────────── -->
+    <main class="main-content" id="main-content" tabindex="-1">
+
+      <!-- ───────────────────────────────────────────────────────
+           PAGE: DASHBOARD
+      ──────────────────────────────────────────────────────── -->
+      <section id="page-dashboard" class="inner-page active" aria-label="Dashboard">
+
+        <div class="page-header">
+          <div>
+            <h1 class="page-title" id="dashboard-greeting">Good morning! 👋</h1>
+            <p class="page-subtitle" id="dashboard-date">Loading...</p>
+          </div>
+          <div class="header-stats" role="region" aria-label="Today's dose summary">
+            <div class="stat-chip" id="chip-taken" title="Doses taken today">
+              <span class="chip-icon" aria-hidden="true">✅</span>
+              <span class="chip-num" id="stat-taken">0</span>
+              <span class="chip-label">Taken</span>
+            </div>
+            <div class="stat-chip" id="chip-remaining" title="Doses still pending">
+              <span class="chip-icon" aria-hidden="true">⏳</span>
+              <span class="chip-num" id="stat-remaining">0</span>
+              <span class="chip-label">Remaining</span>
+            </div>
+            <div class="stat-chip danger" id="chip-missed" title="Doses missed today">
+              <span class="chip-icon" aria-hidden="true">❌</span>
+              <span class="chip-num" id="stat-missed">0</span>
+              <span class="chip-label">Missed</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Adherence Ring -->
+        <div class="adherence-section" role="region" aria-label="Today's adherence overview">
+          <div class="adherence-ring-wrap">
+            <svg class="adherence-ring" viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="ring-bg"   cx="60" cy="60" r="50" />
+              <circle class="ring-fill" cx="60" cy="60" r="50" id="ring-fill" />
+            </svg>
+            <div class="ring-center">
+              <span class="ring-pct" id="ring-pct">0%</span>
+              <span class="ring-caption">Today</span>
+            </div>
+          </div>
+          <div class="adherence-info">
+            <h3 class="adherence-heading">Today's Adherence</h3>
+            <p class="adherence-sub" id="adherence-message">You have no medications scheduled yet.</p>
+            <button class="btn btn-primary btn-md" onclick="navigate('add-medication')">+ Add Medication</button>
+          </div>
+        </div>
+
+        <!-- SOS Quick Access -->
+        <div class="section-card sos-dashboard-card" id="sos-dashboard-section">
+          <div class="sos-dashboard-inner">
+            <div class="sos-dashboard-text">
+              <h2 class="card-title">🆘 Emergency SOS</h2>
+              <p class="sos-dashboard-desc">Need urgent help? Instantly alert your caregiver with your status.</p>
+            </div>
+            <button class="btn sos-dashboard-btn" onclick="openSOSModal()"
+              aria-label="Send emergency SOS to caregiver"
+              id="sos-dashboard-btn">
+              <span class="sos-btn-pulse" aria-hidden="true"></span>
+              SOS
+            </button>
+          </div>
+          <div class="sos-dashboard-meta" id="sos-dashboard-meta"></div>
+        </div>
+
+        <!-- Today's Timeline -->
+        <div class="section-card">
+          <div class="card-header">
+            <h2 class="card-title">📅 Today's Schedule</h2>
+            <button class="btn btn-ghost btn-sm" onclick="refreshDashboard()" aria-label="Refresh dashboard" data-tooltip="Refresh (updates all stats)">
+              <span class="refresh-icon">↻</span> Refresh
+            </button>
+          </div>
+          <div id="today-timeline" class="timeline" role="list" aria-label="Today's medication schedule"></div>
+        </div>
+
+        <!-- Upcoming -->
+        <div class="section-card">
+          <div class="card-header">
+            <h2 class="card-title">⏰ Next Upcoming Dose</h2>
+          </div>
+          <div id="next-dose-panel" class="next-dose-panel" role="region" aria-label="Next upcoming dose"></div>
+        </div>
+
+      </section>
+
+      <!-- ───────────────────────────────────────────────────────
+           PAGE: MEDICATIONS
+      ──────────────────────────────────────────────────────── -->
+      <section id="page-medications" class="inner-page" aria-label="My Medications">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">My Medications</h1>
+            <p class="page-subtitle" id="med-count-subtitle">Manage your medication list</p>
+          </div>
+          <button class="btn btn-primary btn-md" onclick="navigate('add-medication')">+ Add New</button>
+        </div>
+
+        <div class="search-bar-wrap">
+          <input class="search-bar" type="search" id="med-search"
+            placeholder="🔍  Search by name or condition..."
+            oninput="filterMedications()"
+            aria-label="Search medications"
+          />
+        </div>
+
+        <div id="medications-list" class="medications-grid" role="list" aria-label="Medication cards"></div>
+      </section>
+
+      <!-- ───────────────────────────────────────────────────────
+           PAGE: ADD / EDIT MEDICATION
+      ──────────────────────────────────────────────────────── -->
+      <section id="page-add-medication" class="inner-page" aria-label="Add or edit medication">
+
+        <!-- Breadcrumb -->
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <button class="breadcrumb-link" onclick="navigate('medications')">Medications</button>
+          <span class="breadcrumb-sep" aria-hidden="true">›</span>
+          <span class="breadcrumb-current" id="breadcrumb-current">Add New</span>
+        </nav>
+
+        <div class="page-header">
+          <div>
+            <h1 class="page-title" id="add-med-title">Add Medication</h1>
+            <p class="page-subtitle">Fields marked <span style="color:var(--danger)">*</span> are required</p>
+          </div>
+        </div>
+
+        <div class="form-card" role="form" aria-label="Medication details form">
+          <input type="hidden" id="edit-med-id" value="" />
+
+          <!-- Form completion bar -->
+          <div class="form-progress-wrap" aria-label="Form completion">
+            <div class="form-progress-bar">
+              <div class="form-progress-fill" id="form-progress-fill" style="width:0%"></div>
+            </div>
+            <span class="form-progress-label" id="form-progress-label">Fill in required fields</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label required" for="med-name">Medication Name</label>
+              <input class="form-input" type="text" id="med-name"
+                placeholder="e.g. Metformin"
+                aria-required="true"
+                aria-describedby="med-name-err"
+                list="med-name-list"
+              oninput="onFormInput(); clearFieldError('med-name-err'); showMedSuggestions(this.value)"
+              />
+              <span class="field-error" id="med-name-err" role="alert"></span>
+              <datalist id="med-name-list"></datalist>
+              <div id="med-autocomplete" class="autocomplete-dropdown" role="listbox" aria-label="Medication suggestions"></div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label required" for="med-dosage">Dosage</label>
+              <input class="form-input" type="text" id="med-dosage"
+                placeholder="e.g. 500mg"
+                aria-required="true"
+                aria-describedby="med-dosage-err"
+                oninput="onFormInput(); clearFieldError('med-dosage-err')"
+              />
+              <span class="field-error" id="med-dosage-err" role="alert"></span>
+              <span class="dosage-hint hidden" id="dosage-hint" role="status"></span>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="med-color">Pill Color <span class="label-hint">(helps identify)</span></label>
+              <select class="form-input" id="med-color" onchange="onFormInput()">
+                <option value="blue">🔵 Blue</option>
+                <option value="white">⚪ White</option>
+                <option value="red">🔴 Red</option>
+                <option value="yellow">🟡 Yellow</option>
+                <option value="green">🟢 Green</option>
+                <option value="orange">🟠 Orange</option>
+                <option value="pink">🩷 Pink</option>
+                <option value="purple">🟣 Purple</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="med-condition">Used For</label>
+              <input class="form-input" type="text" id="med-condition"
+                placeholder="e.g. Blood pressure"
+                oninput="onFormInput()"
+              />
+            </div>
+
+            <div class="form-group form-group-full">
+              <label class="form-label required">Frequency</label>
+              <div class="freq-selector" id="freq-selector" role="group" aria-label="How many times per day">
+                <button class="freq-btn active" onclick="selectFreq(1, this)" aria-pressed="true">Once daily</button>
+                <button class="freq-btn" onclick="selectFreq(2, this)" aria-pressed="false">Twice daily</button>
+                <button class="freq-btn" onclick="selectFreq(3, this)" aria-pressed="false">Three times</button>
+                <button class="freq-btn" onclick="selectFreq(4, this)" aria-pressed="false">Four times</button>
+              </div>
+              <input type="hidden" id="med-frequency" value="1" />
+            </div>
+
+            <div class="form-group form-group-full" id="times-section">
+              <label class="form-label required">Reminder Times</label>
+              <p class="field-hint">Set the time for each dose reminder</p>
+              <div id="times-inputs" class="times-inputs"></div>
+            </div>
+
+            <div class="form-group form-group-full">
+              <label class="form-label">Take With Food?</label>
+              <p class="field-hint food-helper-text">Select one option for each dose</p>
+              <div class="food-selection-wrap">
+                <div class="food-counter" id="food-counter" role="status" aria-live="polite">Selected 0 of 1 dose</div>
+                <div class="food-checkbox-group" id="food-checkbox-group" role="group" aria-label="Food timing per dose">
+
+                  <label class="food-cb-opt" id="food-opt-before">
+                    <input type="checkbox" name="with-food-cb" value="before_meals" id="food-before" onchange="onFoodChange()" />
+                    <span class="food-cb-icon" aria-hidden="true">🍽</span>
+                    <span class="food-cb-text">Before meals</span>
+                    <span class="food-cb-dose-badge" id="food-badge-before" aria-hidden="true"></span>
+                  </label>
+
+                  <label class="food-cb-opt" id="food-opt-with">
+                    <input type="checkbox" name="with-food-cb" value="with_meals" id="food-with" onchange="onFoodChange()" />
+                    <span class="food-cb-icon" aria-hidden="true">🍛</span>
+                    <span class="food-cb-text">With meals</span>
+                    <span class="food-cb-dose-badge" id="food-badge-with" aria-hidden="true"></span>
+                  </label>
+
+                  <label class="food-cb-opt" id="food-opt-after">
+                    <input type="checkbox" name="with-food-cb" value="after_meals" id="food-after" onchange="onFoodChange()" />
+                    <span class="food-cb-icon" aria-hidden="true">🍽</span>
+                    <span class="food-cb-text">After meals</span>
+                    <span class="food-cb-dose-badge" id="food-badge-after" aria-hidden="true"></span>
+                  </label>
+
+                  <label class="food-cb-opt" id="food-opt-any">
+                    <input type="checkbox" name="with-food-cb" value="anytime" id="food-any" onchange="onFoodChange()" />
+                    <span class="food-cb-icon" aria-hidden="true">⏱</span>
+                    <span class="food-cb-text">Anytime</span>
+                    <span class="food-cb-dose-badge" id="food-badge-any" aria-hidden="true"></span>
+                  </label>
+
+                </div>
+                <span class="field-error" id="food-err" role="alert"></span>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="med-start">Start Date</label>
+              <input class="form-input" type="date" id="med-start" oninput="onFormInput()" />
+            </div>
+
+            <div class="form-group form-group-full">
+              <label class="form-label" for="med-notes">
+                Notes / Instructions
+                <span class="char-count" id="notes-char-count">0 / 200</span>
+              </label>
+              <textarea class="form-input form-textarea" id="med-notes"
+                placeholder="e.g. Take with a full glass of water. May cause drowsiness."
+                maxlength="200"
+                oninput="updateCharCount('med-notes', 'notes-char-count', 200); onFormInput()"
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button class="btn btn-primary btn-xl" id="save-med-btn" onclick="saveMedication()" disabled aria-disabled="true" data-tooltip="Fill in Name and Dosage to enable">
+              <span class="btn-inner">💾 Save Medication</span>
+              <span class="btn-spinner hidden" aria-hidden="true"></span>
+            </button>
+            <button class="btn btn-ghost btn-xl" onclick="clearMedForm()">✕ Clear Form</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────────────────────────────────────────────────
+           PAGE: HEALTH LOG
+      ──────────────────────────────────────────────────────── -->
+      <section id="page-health-log" class="inner-page" aria-label="Health Log">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">📊 Health Log</h1>
+            <p class="page-subtitle">Track your daily vitals</p>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">📝 Add Today's Reading</h2>
+          <p class="card-subtitle">Enter at least one measurement to save a reading.</p>
+          <div class="health-form-grid">
+            <div class="form-group">
+              <label class="form-label required" for="log-date">Date</label>
+              <input class="form-input" type="date" id="log-date" aria-required="true" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="log-bp">
+                Blood Pressure
+                <span class="label-hint">mmHg</span>
+              </label>
+              <input class="form-input" type="text" id="log-bp" placeholder="e.g. 120/80"
+                aria-describedby="bp-hint"
+              />
+              <span class="field-hint" id="bp-hint">Normal: 90/60 – 120/80</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="log-sugar">
+                Blood Sugar
+                <span class="label-hint">mg/dL</span>
+              </label>
+              <input class="form-input" type="number" id="log-sugar" placeholder="e.g. 95"
+                min="20" max="600" aria-describedby="sugar-hint"
+              />
+              <span class="field-hint" id="sugar-hint">Normal: 70–140 mg/dL</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="log-weight">
+                Weight
+                <span class="label-hint">kg</span>
+              </label>
+              <input class="form-input" type="number" id="log-weight" placeholder="e.g. 72" min="20" max="300" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="log-pulse">
+                Pulse
+                <span class="label-hint">bpm</span>
+              </label>
+              <input class="form-input" type="number" id="log-pulse" placeholder="e.g. 72"
+                min="30" max="220" aria-describedby="pulse-hint"
+              />
+              <span class="field-hint" id="pulse-hint">Normal: 60–100 bpm</span>
+            </div>
+            <div class="form-group form-group-full">
+              <label class="form-label" for="log-notes">Notes</label>
+              <input class="form-input" type="text" id="log-notes" placeholder="e.g. Felt dizzy in the morning" />
+            </div>
+          </div>
+          <button class="btn btn-success btn-xl" onclick="saveHealthLog()" id="save-log-btn">
+            <span class="btn-inner">📌 Save Reading</span>
+            <span class="btn-spinner hidden" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="section-card">
+          <div class="card-header">
+            <h2 class="card-title">📈 Blood Sugar Trend <span class="card-title-sub">(last 7 days)</span></h2>
+          </div>
+          <div id="sugar-chart" class="bar-chart" role="img" aria-label="Blood sugar trend chart"></div>
+        </div>
+
+        <div class="section-card">
+          <div class="card-header">
+            <h2 class="card-title">📋 Log History</h2>
+            <button class="btn btn-ghost btn-sm" onclick="exportHealthLog()">📄 Export PDF</button>
+          </div>
+          <div class="table-wrap">
+            <table class="health-table" id="health-table" aria-label="Health log history">
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Blood Pressure</th>
+                  <th scope="col">Blood Sugar</th>
+                  <th scope="col">Weight</th>
+                  <th scope="col">Pulse</th>
+                  <th scope="col">Notes</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody id="health-table-body"></tbody>
+            </table>
+          </div>
+          <div id="health-empty" class="empty-state hidden">
+            <div class="empty-illustration">🩺</div>
+            <h3 class="empty-title">No health readings yet</h3>
+            <p class="empty-desc">Start logging your vitals — blood pressure, sugar, weight, and pulse. Regular tracking helps you and your doctor spot trends early.</p>
+            <div class="empty-suggestions">
+              <span class="empty-suggestion-pill">📌 Log blood pressure</span>
+              <span class="empty-suggestion-pill">🩸 Track blood sugar</span>
+              <span class="empty-suggestion-pill">⚖️ Record weight</span>
+            </div>
+            <div class="empty-actions">
+              <button class="btn btn-primary btn-md" onclick="document.getElementById('log-bp-sys')?.focus(); document.querySelector('.health-form-grid')?.scrollIntoView({behavior:'smooth'})">
+                📋 Log First Reading
+              </button>
+            </div>
+            <p class="empty-tip">💡 Tip: Log at the same time each day for the most accurate trends.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ───────────────────────────────────────────────────────
+           PAGE: CAREGIVER VIEW
+      ──────────────────────────────────────────────────────── -->
+      <section id="page-caregiver" class="inner-page" aria-label="Caregiver View">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">👨‍👩‍👧 Caregiver View</h1>
+            <p class="page-subtitle">Monitor patient's medication adherence</p>
+          </div>
+          <div class="last-updated" id="cg-last-updated" role="status">Updated just now</div>
+        </div>
+
+        <div class="cg-summary-grid" role="region" aria-label="Patient summary">
+          <div class="cg-card cg-card-blue">
+            <div class="cg-card-icon" aria-hidden="true">💊</div>
+            <div class="cg-card-num" id="cg-total-meds">0</div>
+            <div class="cg-card-label">Total Medications</div>
+          </div>
+          <div class="cg-card cg-card-green">
+            <div class="cg-card-icon" aria-hidden="true">✅</div>
+            <div class="cg-card-num" id="cg-taken-today">0</div>
+            <div class="cg-card-label">Taken Today</div>
+          </div>
+          <div class="cg-card cg-card-orange">
+            <div class="cg-card-icon" aria-hidden="true">⏳</div>
+            <div class="cg-card-num" id="cg-pending">0</div>
+            <div class="cg-card-label">Pending</div>
+          </div>
+          <div class="cg-card cg-card-red">
+            <div class="cg-card-icon" aria-hidden="true">❌</div>
+            <div class="cg-card-num" id="cg-missed">0</div>
+            <div class="cg-card-label">Missed Today</div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">📊 Weekly Adherence Overview</h2>
+          <div id="weekly-adherence-chart" class="weekly-chart" role="img" aria-label="Weekly adherence chart"></div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">📅 Today's Medication Log</h2>
+          <div id="cg-today-log" class="cg-log" role="list"></div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">🩺 Latest Health Readings</h2>
+          <div id="cg-health-readings" class="cg-readings-grid"></div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">📝 Leave a Note for the Patient</h2>
+          <p class="card-subtitle">Notes are visible to the patient on their dashboard.</p>
+          <div class="cg-notes-area">
+            <textarea class="form-input form-textarea" id="cg-note-input"
+              placeholder="e.g. Don't forget your afternoon dose! — Karim"
+              maxlength="300"
+              aria-label="Write a note for the patient"
+              oninput="updateCharCount('cg-note-input', 'cg-note-count', 300)"
+            ></textarea>
+            <div class="cg-note-footer">
+              <span class="char-count" id="cg-note-count">0 / 300</span>
+              <button class="btn btn-primary btn-md" onclick="saveCaregiverNote()">📌 Post Note</button>
+            </div>
+          </div>
+          <div id="cg-notes-list" class="cg-notes-list" role="list" aria-label="Posted notes"></div>
+        </div>
+
+        <div class="section-card">
+          <h2 class="card-title">📱 SOS Contact Settings</h2>
+          <p class="card-subtitle">Your contact info is used by the patient's SOS button to reach you instantly.</p>
+          <div class="cg-contact-form">
+            <div class="form-group">
+              <label class="form-label" for="cg-contact-name">Your Name</label>
+              <input type="text" id="cg-contact-name" class="form-input"
+                placeholder="e.g. Dr. Karim Hassan"
+                aria-label="Caregiver name for SOS"
+                oninput="saveCGContact()" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cg-contact-phone">Your WhatsApp / Phone Number</label>
+              <input type="tel" id="cg-contact-phone" class="form-input"
+                placeholder="+201012345678  (include country code)"
+                aria-label="Caregiver phone number for SOS"
+                oninput="saveCGContact()" />
+              <span class="field-hint">Used for WhatsApp alerts. Include country code (e.g. +20 for Egypt).</span>
+            </div>
+            <div id="cg-contact-saved-msg" class="hidden" style="color:var(--secondary);font-size:var(--text-sm);font-weight:700;margin-top:8px">
+              ✅ Contact saved
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       ONBOARDING TOUR — shown once on first login
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="onboarding-overlay" class="onboarding-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <div class="onboarding-spotlight" id="onboarding-spotlight"></div>
+    <div class="onboarding-card" id="onboarding-card">
+      <div class="onboarding-step-indicator" id="tour-steps-dots"></div>
+      <div class="onboarding-icon" id="tour-icon">👋</div>
+      <h2 class="onboarding-title" id="tour-title">Welcome to MediRemind!</h2>
+      <p class="onboarding-desc" id="tour-desc">Your smart medication reminder app. Let's take a quick tour so you can get started.</p>
+      <div class="onboarding-actions">
+        <button class="btn btn-ghost btn-sm" onclick="closeTour()" id="tour-skip-btn">Skip tour</button>
+        <button class="btn btn-primary btn-md" onclick="nextTourStep()" id="tour-next-btn">Let's go! →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       SUCCESS FLASH — visual confirmation on save
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="success-flash" class="success-flash hidden" aria-hidden="true">
+    <div class="success-flash-inner">
+      <div class="success-checkmark">✓</div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       GLOBAL TOOLTIP
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="hci-tooltip" class="hci-tooltip hidden" role="tooltip"></div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       SOS FLOATING ACTION BUTTON — always accessible in app layout
+  ════════════════════════════════════════════════════════════════ -->
+  <button
+    id="sos-fab"
+    class="sos-fab hidden"
+    onclick="openSOSModal()"
+    aria-label="Emergency SOS — Send alert to caregiver"
+    data-tooltip="Emergency SOS"
+    title="Emergency SOS"
+    tabindex="0"
+  >
+    <span class="sos-fab-icon" aria-hidden="true">🆘</span>
+    <span class="sos-fab-label">SOS</span>
+  </button>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       SOS CONFIRMATION MODAL
+  ════════════════════════════════════════════════════════════════ -->
+  <div id="sos-overlay" class="sos-overlay hidden" role="alertdialog"
+    aria-modal="true" aria-labelledby="sos-title" aria-describedby="sos-desc">
+    <div class="sos-modal">
+
+      <!-- Header -->
+      <div class="sos-modal-header">
+        <div class="sos-pulse-ring" aria-hidden="true"></div>
+        <div class="sos-modal-icon" aria-hidden="true">🆘</div>
+        <h2 class="sos-modal-title" id="sos-title">Emergency SOS</h2>
+      </div>
+
+      <!-- States — only one visible at a time -->
+      <!-- State A: Confirm -->
+      <div id="sos-state-confirm" class="sos-state">
+        <p class="sos-modal-desc" id="sos-desc">
+          This will send an emergency alert to your caregiver with your name,
+          current time, and last medication status.
+        </p>
+        <div class="sos-recipient-row" id="sos-recipient-display">
+          <span class="sos-recipient-icon" aria-hidden="true">📱</span>
+          <span id="sos-recipient-label">Loading caregiver info…</span>
+        </div>
+        <div class="sos-actions">
+          <button class="btn btn-ghost btn-lg" onclick="closeSOSModal()">Cancel</button>
+          <button class="btn btn-danger btn-lg sos-confirm-btn" id="sos-confirm-btn"
+            onclick="confirmSOS()">
+            <span id="sos-confirm-text">🆘 Send Alert Now</span>
+          </button>
+        </div>
+        <p class="sos-cooldown-note hidden" id="sos-cooldown-note"></p>
+      </div>
+
+      <!-- State B: Sending -->
+      <div id="sos-state-sending" class="sos-state hidden">
+        <div class="sos-spinner" aria-hidden="true"></div>
+        <p class="sos-modal-desc">Sending emergency alert…</p>
+      </div>
+
+      <!-- State C: Success -->
+      <div id="sos-state-success" class="sos-state hidden">
+        <div class="sos-success-icon" aria-hidden="true">✅</div>
+        <h3 class="sos-state-heading">Alert Sent!</h3>
+        <p class="sos-modal-desc" id="sos-success-desc"></p>
+        <div class="sos-actions">
+          <button class="btn btn-primary btn-lg" onclick="closeSOSModal()">Done</button>
+        </div>
+      </div>
+
+      <!-- State D: Error / Fallback -->
+      <div id="sos-state-error" class="sos-state hidden">
+        <div class="sos-error-icon" aria-hidden="true">⚠️</div>
+        <h3 class="sos-state-heading">Couldn't Send Automatically</h3>
+        <p class="sos-modal-desc">Please contact your caregiver directly:</p>
+        <div id="sos-fallback-contact" class="sos-fallback-contact"></div>
+        <div class="sos-actions">
+          <button class="btn btn-ghost btn-lg" onclick="closeSOSModal()">Close</button>
+          <button class="btn btn-danger btn-lg" id="sos-retry-btn" onclick="retrySOS()">
+            🔄 Try Again
+          </button>
+        </div>
+      </div>
+
+      <!-- State E: No caregiver set up -->
+      <div id="sos-state-setup" class="sos-state hidden">
+        <div style="font-size:52px;margin-bottom:12px" aria-hidden="true">📋</div>
+        <h3 class="sos-state-heading">Set Up Caregiver Contact</h3>
+        <p class="sos-modal-desc">Add your caregiver's phone number to enable SOS alerts.</p>
+        <div class="sos-setup-form">
+          <input type="tel" id="sos-setup-name" class="form-input"
+            placeholder="Caregiver name (e.g. Dr. Karim)"
+            aria-label="Caregiver name" />
+          <input type="tel" id="sos-setup-phone" class="form-input"
+            placeholder="Phone number with country code (e.g. +201012345678)"
+            aria-label="Caregiver phone number" />
+        </div>
+        <div class="sos-actions">
+          <button class="btn btn-ghost btn-lg" onclick="closeSOSModal()">Cancel</button>
+          <button class="btn btn-primary btn-lg" onclick="saveSOSContact()">💾 Save & Continue</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- jsPDF — used for PDF health log export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
